@@ -2,6 +2,9 @@ import socket
 import struct
 
 PROTOCOLS = {1: "ICMP", 6: "TCP", 17: "UDP"}
+TCP_FLAGS = [(0x02, "SYN"), (0x10, "ACK"), (0x01, "FIN"),
+             (0x04, "RST"), (0x08, "PSH"), (0x20, "URG")]
+SERVICES = {22: "SSH", 53: "DNS", 80: "HTTP", 443: "HTTPS"}
 
 
 def get_local_ip():
@@ -26,6 +29,25 @@ def parse_ip_header(data):
     }
 
 
+def parse_tcp(data):
+    """Read ports and flags from the TCP header."""
+    if len(data) < 20:
+        return None
+    src_port, dst_port, _, _, _, flags, _, _, _ = struct.unpack(
+        "!HHLLBBHHH", data[:20]
+    )
+    names = [name for bit, name in TCP_FLAGS if flags & bit]
+    return src_port, dst_port, ",".join(names)
+
+
+def parse_udp(data):
+    """Read ports from the UDP header."""
+    if len(data) < 8:
+        return None
+    src_port, dst_port, _, _ = struct.unpack("!HHHH", data[:8])
+    return src_port, dst_port, ""
+
+
 def main():
     host = get_local_ip()
     sniffer = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_IP)
@@ -38,8 +60,23 @@ def main():
         while True:
             data, _ = sniffer.recvfrom(65535)
             ip = parse_ip_header(data)
-            print(f"{ip['protocol']:5} {ip['src']:>15} -> {ip['dst']:<15} "
-                  f"len={ip['total_len']} ttl={ip['ttl']}")
+            payload = data[ip["header_len"]:]
+
+            src, dst = ip["src"], ip["dst"]
+            flags, service = "", ""
+            parsed = None
+            if ip["protocol"] == "TCP":
+                parsed = parse_tcp(payload)
+            elif ip["protocol"] == "UDP":
+                parsed = parse_udp(payload)
+
+            if parsed:
+                sport, dport, flags = parsed
+                service = SERVICES.get(dport) or SERVICES.get(sport) or ""
+                src, dst = f"{src}:{sport}", f"{dst}:{dport}"
+
+            print(f"{ip['protocol']:5} {src:<22} -> {dst:<22} "
+                  f"{flags:<12} {service:<6} len={ip['total_len']}")
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
