@@ -1,0 +1,4 @@
+*.pcap
+*.pcapng
+*.log
+__pycache__/
