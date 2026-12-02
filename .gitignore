@@ -2,3 +2,4 @@
 *.pcapng
 *.log
 __pycache__/
+*.csv

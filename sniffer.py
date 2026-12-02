@@ -1,6 +1,9 @@
 import argparse
+import csv
 import socket
 import struct
+import time
+from collections import Counter
 
 PROTOCOLS = {1: "ICMP", 6: "TCP", 17: "UDP"}
 TCP_FLAGS = [(0x02, "SYN"), (0x10, "ACK"), (0x01, "FIN"),
@@ -60,6 +63,16 @@ def matches(args, protocol, sport, dport, flags):
     return True
 
 
+def print_summary(shown, protocols, remotes, syn_count):
+    print(f"\n--- Summary: {shown} packets ---")
+    for proto, n in protocols.most_common():
+        print(f"{proto:5} {n}")
+    print(f"New TCP connection attempts (SYN): {syn_count}")
+    print("Top remote addresses:")
+    for addr, n in remotes.most_common(5):
+        print(f"  {addr:<16} {n}")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Simple packet sniffer for Windows (run as Administrator). "
@@ -74,7 +87,16 @@ def main():
                         help="show only TCP packets with this flag")
     parser.add_argument("-c", "--count", type=int, default=0,
                         help="stop after N matching packets (0 = unlimited)")
+    parser.add_argument("-o", "--output",
+                        help="save matching packets to this CSV file")
     args = parser.parse_args()
+
+    out_file = writer = None
+    if args.output:
+        out_file = open(args.output, "w", newline="", encoding="utf-8")
+        writer = csv.writer(out_file)
+        writer.writerow(["time", "protocol", "src", "dst", "flags",
+                         "service", "length"])
 
     host = get_local_ip()
     sniffer = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_IP)
@@ -83,7 +105,8 @@ def main():
     sniffer.ioctl(socket.SIO_RCVALL, socket.RCVALL_ON)  # promiscuous capture
 
     print(f"Sniffing on {host}... press Ctrl+C to stop")
-    shown = 0
+    shown = syn_count = 0
+    protocols, remotes = Counter(), Counter()
     try:
         while True:
             data, _ = sniffer.recvfrom(65535)
@@ -112,6 +135,16 @@ def main():
             print(f"{ip['protocol']:5} {src:<22} -> {dst:<22} "
                   f"{flags:<12} {service:<6} len={ip['total_len']}")
 
+            if writer:
+                writer.writerow([time.strftime("%H:%M:%S"), ip["protocol"],
+                                 src, dst, flags, service, ip["total_len"]])
+
+            flag_list = flags.split(",")
+            if "SYN" in flag_list and "ACK" not in flag_list:
+                syn_count += 1
+            remotes[ip["dst"] if ip["src"] == host else ip["src"]] += 1
+            protocols[ip["protocol"]] += 1
+
             shown += 1
             if args.count and shown >= args.count:
                 break
@@ -119,6 +152,9 @@ def main():
         print("\nStopped.")
     finally:
         sniffer.ioctl(socket.SIO_RCVALL, socket.RCVALL_OFF)
+        if out_file:
+            out_file.close()
+        print_summary(shown, protocols, remotes, syn_count)
 
 
 if __name__ == "__main__":
