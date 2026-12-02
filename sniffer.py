@@ -1,3 +1,4 @@
+import argparse
 import socket
 import struct
 
@@ -48,7 +49,33 @@ def parse_udp(data):
     return src_port, dst_port, ""
 
 
+def matches(args, protocol, sport, dport, flags):
+    """Return True if the packet passes all active filters."""
+    if args.protocol != "all" and protocol.lower() != args.protocol:
+        return False
+    if args.port is not None and args.port not in (sport, dport):
+        return False
+    if args.flag and args.flag not in flags.split(","):
+        return False
+    return True
+
+
 def main():
+    parser = argparse.ArgumentParser(
+        description="Simple packet sniffer for Windows (run as Administrator). "
+        "Only capture traffic on networks you own or have permission to monitor."
+    )
+    parser.add_argument("-P", "--protocol", choices=["all", "tcp", "udp"],
+                        default="all", help="protocol filter (default: all)")
+    parser.add_argument("-p", "--port", type=int,
+                        help="show only packets using this port, e.g. 443")
+    parser.add_argument("-f", "--flag", type=str.upper,
+                        choices=["SYN", "ACK", "FIN", "RST", "PSH", "URG"],
+                        help="show only TCP packets with this flag")
+    parser.add_argument("-c", "--count", type=int, default=0,
+                        help="stop after N matching packets (0 = unlimited)")
+    args = parser.parse_args()
+
     host = get_local_ip()
     sniffer = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_IP)
     sniffer.bind((host, 0))
@@ -56,27 +83,38 @@ def main():
     sniffer.ioctl(socket.SIO_RCVALL, socket.RCVALL_ON)  # promiscuous capture
 
     print(f"Sniffing on {host}... press Ctrl+C to stop")
+    shown = 0
     try:
         while True:
             data, _ = sniffer.recvfrom(65535)
             ip = parse_ip_header(data)
             payload = data[ip["header_len"]:]
 
-            src, dst = ip["src"], ip["dst"]
-            flags, service = "", ""
             parsed = None
             if ip["protocol"] == "TCP":
                 parsed = parse_tcp(payload)
             elif ip["protocol"] == "UDP":
                 parsed = parse_udp(payload)
 
+            sport = dport = None
+            flags = ""
             if parsed:
                 sport, dport, flags = parsed
+
+            if not matches(args, ip["protocol"], sport, dport, flags):
+                continue
+
+            src, dst, service = ip["src"], ip["dst"], ""
+            if parsed:
                 service = SERVICES.get(dport) or SERVICES.get(sport) or ""
                 src, dst = f"{src}:{sport}", f"{dst}:{dport}"
 
             print(f"{ip['protocol']:5} {src:<22} -> {dst:<22} "
                   f"{flags:<12} {service:<6} len={ip['total_len']}")
+
+            shown += 1
+            if args.count and shown >= args.count:
+                break
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
